@@ -20,18 +20,28 @@ async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promi
 
 export class NotFoundError extends Error {}
 
-// Replaces readFile(): loads the flat tables and rebuilds the nested shape
-export async function getGroups(): Promise<Group[]> {
-  const groups = await pool.query('SELECT id, name FROM groups ORDER BY created_at')
-  const participants = await pool.query('SELECT group_id, name FROM participants ORDER BY id')
-  const expenses = await pool.query(`
-    SELECT e.group_id, p.name AS paid_by, e.description, e.amount
-    FROM expenses e
-    JOIN participants p ON p.id = e.paid_by
-    ORDER BY e.id
-  `)
+type GroupRow = { id: number; name: string }
 
-  return groups.rows.map((g) => ({
+// Shared: takes group rows, loads only their participants/expenses, builds the nested shape
+async function assembleGroups(groupRows: GroupRow[]): Promise<Group[]> {
+  if (groupRows.length === 0) return []
+  const ids = groupRows.map((g) => g.id)
+
+  const [participants, expenses] = await Promise.all([
+    pool.query(
+      'SELECT group_id, name FROM participants WHERE group_id = ANY($1) ORDER BY id',
+      [ids]
+    ),
+    pool.query(`
+      SELECT e.group_id, p.name AS paid_by, e.description, e.amount
+      FROM expenses e
+      JOIN participants p ON p.id = e.paid_by
+      WHERE e.group_id = ANY($1)
+      ORDER BY e.id
+    `, [ids]),
+  ])
+
+  return groupRows.map((g) => ({
     name: g.name,
     participators: participants.rows
       .filter((p) => p.group_id === g.id)
@@ -45,6 +55,23 @@ export async function getGroups(): Promise<Group[]> {
         amount: e.amount,
       })),
   }))
+}
+
+export async function getGroups(userId: number): Promise<Group[]> {
+  const { rows } = await pool.query(
+    'SELECT id, name FROM groups WHERE owner_id = $1 ORDER BY created_at',
+    [userId]
+  )
+  return assembleGroups(rows)
+}
+
+export async function getGroup(groupName: string, userId: number): Promise<Group | undefined> {
+  const { rows } = await pool.query(
+    'SELECT id, name FROM groups WHERE name = $1 AND owner_id = $2',
+    [groupName, userId]
+  )
+  const [group] = await assembleGroups(rows)
+  return group   // undefined if not found / not yours
 }
 
 // Shared by create and replace: inserts people, then expenses using their new ids
@@ -70,11 +97,11 @@ async function insertParticipantsAndExpenses(client: PoolClient, groupId: number
 }
 
 // Replaces writeFile()
-export async function createGroup(group: Group): Promise<void> {
+export async function createGroup(group: Group, userId: number): Promise<void> {
   await withTransaction(async (client) => {
     const { rows } = await client.query(
-      'INSERT INTO groups (name) VALUES ($1) RETURNING id',
-      [group.name]
+      'INSERT INTO groups (name, owner_id) VALUES ($1, $2) RETURNING id',
+      [group.name, userId]
     )
     await insertParticipantsAndExpenses(client, rows[0].id, group)
   })
@@ -93,14 +120,18 @@ export async function replaceGroup(group: Group): Promise<void> {
   })
 }
 
-export async function insertExpense(expense: Expense): Promise<void> {
-  const { rowCount } = await pool.query(
-    `INSERT INTO expenses (group_id, paid_by, description, amount)
-     SELECT g.id, p.id, $3, $4
-     FROM groups g
-     JOIN participants p ON p.group_id = g.id AND p.name = $2
-     WHERE g.name = $1`,
-    [expense.groupName, expense.paidBy, expense.description, expense.amount]
+export async function insertExpense(expense: Expense, userId: number): Promise<void> {
+  const { rows } = await pool.query(`
+    SELECT p.id AS participant_id, p.group_id
+    FROM participants p
+    JOIN groups g ON g.id = p.group_id
+    WHERE g.name = $1 AND g.owner_id = $2 AND p.name = $3
+  `, [expense.groupName, userId, expense.paidBy])
+
+  if (!rows[0]) throw new NotFoundError("Group or participant not found")
+
+  await pool.query(
+    'INSERT INTO expenses (group_id, paid_by, description, amount) VALUES ($1, $2, $3, $4)',
+    [rows[0].group_id, rows[0].participant_id, expense.description, expense.amount]
   )
-  if (rowCount === 0) throw new NotFoundError('Group or participant not found')
 }

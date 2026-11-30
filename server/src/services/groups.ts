@@ -1,13 +1,5 @@
 import { Expense, Group, Participator } from '@expense-splitter/shared/types.js'
-import { replaceGroup, createGroup, getGroups, insertExpense } from '../db/groupStore.js'
-
-export async function getGroup(groupName : string) {
-  const groups = await getGroups()
-
-  for(const group of groups) {
-    if(group.name == groupName) return group
-  }
-}
+import { insertExpense } from '../db/groupStore.js'
 
 export function calculateBalances(group: Group) : Map<string, number> {
   const balances = new Map(group.participators.map(p => [p.name, 0]))
@@ -24,6 +16,6 @@ export function calculateBalances(group: Group) : Map<string, number> {
   }
   return balances
 }
-export async function addExpense(expense : Expense) {
-  await insertExpense(expense)
+export async function addExpense(expense: Expense, userId: number) {
+  await insertExpense(expense, userId)
 }
