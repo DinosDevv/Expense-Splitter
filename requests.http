@@ -1,0 +1,20 @@
+### Register
+POST http://localhost:3000/api/auth/register
+Content-Type: application/json
+
+{"email": "email@example.com", "password": "abc12345"}
+
+### Login
+POST http://localhost:3000/api/auth/login
+Content-Type: application/json
+
+{"email": "email@example.com", "password": "abc12345"}
+
+### Who am I? (should return your user)
+GET http://localhost:3000/api/auth/me
+
+### Logout
+POST http://localhost:3000/api/auth/logout
+
+### Who am I again? (should be 401 now)
+GET http://localhost:3000/api/auth/me
